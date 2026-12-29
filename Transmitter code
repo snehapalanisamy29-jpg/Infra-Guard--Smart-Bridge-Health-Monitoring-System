@@ -1,0 +1,217 @@
+#include <Wire.h>
+#include <SPI.h>
+#include <LoRa.h>
+#include <DHT.h>
+
+// ================================
+// INFRA GUARD
+// STM32 LORA TRANSMITTER
+// NUCLEO-F103RB
+// ================================
+
+// Rain Sensor
+#define RAIN_PIN PA0
+
+// DHT11
+#define DHT_PIN PA1
+#define DHTTYPE DHT11
+DHT dht(DHT_PIN, DHTTYPE);
+
+// LoRa RA-02
+#define LORA_SS   PA4
+#define LORA_RST  PB0
+#define LORA_DIO0 PA10
+#define LORA_FREQ 433E6
+
+// MPU6050
+#define MPU_ADDR 0x68
+
+float temperature = 0;
+float humidity = 0;
+int rainValue = 0;
+
+float ax = 0;
+float ay = 0;
+float az = 0;
+
+bool mpuConnected = false;
+bool loraConnected = false;
+
+// ================================
+// MPU6050 CHECK
+// ================================
+
+bool checkMPU6050()
+{
+  Wire.beginTransmission(MPU_ADDR);
+
+  if (Wire.endTransmission() != 0)
+  {
+    Serial.println("MPU6050 NOT DETECTED");
+    return false;
+  }
+
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x6B);
+  Wire.write(0x00);
+
+  if (Wire.endTransmission() != 0)
+  {
+    Serial.println("MPU6050 INIT FAILED");
+    return false;
+  }
+
+  Serial.println("MPU6050 Connected Successfully");
+  return true;
+}
+
+// ================================
+// READ MPU6050
+// ================================
+
+void readMPU6050()
+{
+  if (!mpuConnected)
+  {
+    ax = 0;
+    ay = 0;
+    az = 0;
+    return;
+  }
+
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x3B);
+
+  if (Wire.endTransmission(false) != 0)
+  {
+    return;
+  }
+
+  Wire.requestFrom(MPU_ADDR, 6);
+
+  if (Wire.available() == 6)
+  {
+    int16_t rawAX = (Wire.read() << 8) | Wire.read();
+    int16_t rawAY = (Wire.read() << 8) | Wire.read();
+    int16_t rawAZ = (Wire.read() << 8) | Wire.read();
+
+    ax = rawAX / 16384.0;
+    ay = rawAY / 16384.0;
+    az = rawAZ / 16384.0;
+  }
+}
+
+// ================================
+// SETUP
+// ================================
+
+void setup()
+{
+  Serial.begin(115200);
+  delay(2000);
+
+  Serial.println();
+  Serial.println("==============================");
+  Serial.println("INFRA GUARD");
+  Serial.println("STM32 LORA TRANSMITTER");
+  Serial.println("==============================");
+
+  // Rain Sensor
+  pinMode(RAIN_PIN, INPUT);
+  Serial.println("Rain Sensor Initialized");
+
+  // DHT11
+  dht.begin();
+  Serial.println("DHT11 Initialized");
+
+  // LoRa
+  Serial.println("Starting LoRa...");
+  LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
+
+  if (LoRa.begin(LORA_FREQ))
+  {
+    LoRa.setSpreadingFactor(7);
+    LoRa.setSignalBandwidth(125E3);
+    LoRa.setCodingRate4(5);
+
+    loraConnected = true;
+    Serial.println("LoRa Initialized Successfully");
+  }
+  else
+  {
+    Serial.println("LoRa Initialization Failed");
+  }
+
+  // MPU6050
+  Serial.println("Starting I2C...");
+  Wire.begin();
+
+  Serial.println("I2C Started");
+  Serial.println("Checking MPU6050...");
+
+  mpuConnected = checkMPU6050();
+
+  Serial.println("==============================");
+  Serial.println("INITIALIZATION COMPLETED");
+  Serial.println("==============================");
+}
+
+// ================================
+// LOOP
+// ================================
+
+void loop()
+{
+  rainValue = analogRead(RAIN_PIN);
+
+  temperature = dht.readTemperature();
+  humidity = dht.readHumidity();
+
+  if (isnan(temperature))
+    temperature = 0;
+
+  if (isnan(humidity))
+    humidity = 0;
+
+  readMPU6050();
+
+  Serial.println();
+  Serial.println("----- INFRA GUARD DATA -----");
+
+  Serial.print("TEMP: ");
+  Serial.println(temperature);
+
+  Serial.print("HUMIDITY: ");
+  Serial.println(humidity);
+
+  Serial.print("RAIN: ");
+  Serial.println(rainValue);
+
+  Serial.print("AX: ");
+  Serial.println(ax);
+
+  Serial.print("AY: ");
+  Serial.println(ay);
+
+  Serial.print("AZ: ");
+  Serial.println(az);
+
+  String packet = "TEMP:" + String(temperature, 1) +
+                  ",HUM:" + String(humidity, 1) +
+                  ",RAIN:" + String(rainValue) +
+                  ",AX:" + String(ax, 2) +
+                  ",AY:" + String(ay, 2) +
+                  ",AZ:" + String(az, 2);
+
+  if (loraConnected)
+  {
+    LoRa.beginPacket();
+    LoRa.print(packet);
+    LoRa.endPacket();
+
+    Serial.println("LoRa Data Sent:");
+    Serial.println(packet);
+  }
+
+  delay(2000);
+}

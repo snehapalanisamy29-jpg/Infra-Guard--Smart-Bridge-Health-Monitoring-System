@@ -1,0 +1,349 @@
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <SPI.h>
+#include <LoRa.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+// =====================================
+// 1. WIFI SETTINGS
+// =====================================
+
+const char* ssid = "Redmi9A";
+const char* password = "sneha1234";
+
+// =====================================
+// 2. MQTT SETTINGS - MOSQUITTO
+// =====================================
+
+// Enter your laptop IPv4 address
+const char* mqtt_server = "192.168.43.176";
+
+const int mqtt_port = 1883;
+
+WiFiClient espClient;
+PubSubClient mqtt(espClient);
+
+// =====================================
+// 3. LORA PINS
+// =====================================
+
+#define SCK_PIN   18
+#define MISO_PIN  19
+#define MOSI_PIN  23
+#define SS_PIN     5
+#define RST_PIN   14
+#define DIO0_PIN  26
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// =====================================
+// 4. ALARM SETTINGS
+// =====================================
+
+bool alarmState = false;
+bool blinkState = false;
+
+unsigned long previousBlink = 0;
+
+float TEMP_HIGH = 35.0;
+float HUM_HIGH  = 80.0;
+float RAIN_LOW  = 500.0;
+
+// =====================================
+// 5. WIFI CONNECTION
+// =====================================
+
+void connectWiFi()
+{
+  WiFi.begin(ssid, password);
+
+  Serial.print("Connecting WiFi");
+
+  while (WiFi.status() != WL_CONNECTED)
+  {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("\nWiFi Connected!");
+  Serial.print("ESP32 IP: ");
+  Serial.println(WiFi.localIP());
+}
+
+// =====================================
+// 6. MQTT CONNECTION
+// =====================================
+
+void connectMQTT()
+{
+  while (!mqtt.connected())
+  {
+    Serial.print("Connecting MQTT...");
+
+    if (mqtt.connect("InfraGuard_ESP32"))
+    {
+      Serial.println("MQTT Connected!");
+    }
+    else
+    {
+      Serial.print("MQTT Failed: ");
+      Serial.println(mqtt.state());
+
+      delay(2000);
+    }
+  }
+}
+
+// =====================================
+// 7. EXTRACT SENSOR VALUE
+// =====================================
+
+float getValue(String data, String key)
+{
+  int start = data.indexOf(key);
+
+  if (start == -1)
+    return 0;
+
+  start += key.length();
+
+  int end = data.indexOf(',', start);
+
+  if (end == -1)
+    end = data.length();
+
+  return data.substring(start, end).toFloat();
+}
+
+// =====================================
+// 8. MQTT SENSOR PUBLISHING
+// =====================================
+
+void publishMQTT(float temp, float hum, float rain)
+{
+  char payload[256];
+
+  snprintf(payload, sizeof(payload),
+    "{\"temperature\":%.2f,"
+    "\"humidity\":%.2f,"
+    "\"rain\":%.2f,"
+    "\"alarm\":\"%s\"}",
+    temp,
+    hum,
+    rain,
+    alarmState ? "HIGH" : "NORMAL"
+  );
+
+  if (mqtt.publish("bridge/data", payload))
+  {
+    Serial.println("MQTT PUBLISHED SUCCESSFULLY");
+
+    Serial.print("Topic: ");
+    Serial.println("bridge/data");
+
+    Serial.print("Payload: ");
+    Serial.println(payload);
+  }
+  else
+  {
+    Serial.println("MQTT PUBLISH FAILED");
+  }
+}
+
+// =====================================
+// 9. SETUP
+// =====================================
+
+void setup()
+{
+  Serial.begin(115200);
+  delay(1000);
+
+  Wire.begin(21, 22);
+
+  lcd.begin();
+  lcd.backlight();
+
+  lcd.setCursor(0, 0);
+  lcd.print("INFRA GUARD");
+
+  lcd.setCursor(0, 1);
+  lcd.print("LoRa Receiver");
+
+  delay(2000);
+
+  // LoRa initialization
+
+  SPI.begin(SCK_PIN, MISO_PIN, MOSI_PIN, SS_PIN);
+
+  LoRa.setPins(SS_PIN, RST_PIN, DIO0_PIN);
+
+  if (!LoRa.begin(433E6))
+  {
+    lcd.clear();
+    lcd.print("LoRa Failed!");
+
+    Serial.println("LoRa Failed!");
+
+    while (1);
+  }
+
+  Serial.println("LoRa Connected!");
+
+  // WiFi connection
+
+  connectWiFi();
+
+  // MQTT connection
+
+  mqtt.setServer(mqtt_server, mqtt_port);
+
+  connectMQTT();
+
+  lcd.clear();
+
+  lcd.print("LoRa Connected");
+
+  lcd.setCursor(0, 1);
+  lcd.print("MQTT Connected");
+
+  delay(2000);
+
+  lcd.clear();
+
+  lcd.print("Waiting Data...");
+}
+
+// =====================================
+// 10. MAIN LOOP
+// =====================================
+
+void loop()
+{
+  // Maintain WiFi
+  if (WiFi.status() != WL_CONNECTED)
+  {
+    connectWiFi();
+  }
+
+  // Maintain MQTT
+  if (!mqtt.connected())
+  {
+    connectMQTT();
+  }
+
+  mqtt.loop();
+
+  // Receive LoRa packet
+
+  int packetSize = LoRa.parsePacket();
+
+  if (packetSize)
+  {
+    String data = "";
+
+    while (LoRa.available())
+    {
+      data += (char)LoRa.read();
+    }
+
+    Serial.println("\nLoRa Received:");
+    Serial.println(data);
+
+    // Extract sensor readings
+
+    float temp = getValue(data, "TEMP:");
+    float hum  = getValue(data, "HUM:");
+    float rain = getValue(data, "RAIN:");
+
+    // =================================
+    // HIGH ALERT CHECK
+    // =================================
+
+    if (temp >= TEMP_HIGH ||
+        hum >= HUM_HIGH ||
+        rain < RAIN_LOW)
+    {
+      alarmState = true;
+    }
+    else
+    {
+      alarmState = false;
+    }
+
+    // =================================
+    // LCD DISPLAY
+    // =================================
+
+    lcd.clear();
+
+    lcd.setCursor(0, 0);
+
+    lcd.print("T:");
+    lcd.print(temp, 1);
+
+    lcd.print(" H:");
+    lcd.print(hum, 1);
+
+    lcd.setCursor(0, 1);
+
+    lcd.print("R:");
+    lcd.print(rain, 0);
+
+    if (alarmState)
+    {
+      lcd.print(" HIGH ALERT");
+    }
+    else
+    {
+      lcd.print(" NORMAL");
+    }
+
+    // =================================
+    // SERIAL MONITOR
+    // =================================
+
+    Serial.print("TEMP: ");
+    Serial.println(temp);
+
+    Serial.print("HUMIDITY: ");
+    Serial.println(hum);
+
+    Serial.print("RAIN: ");
+    Serial.println(rain);
+
+    Serial.print("ALARM: ");
+    Serial.println(alarmState ? "HIGH" : "NORMAL");
+
+    // =================================
+    // MQTT PUBLISH
+    // =================================
+
+    publishMQTT(temp, hum, rain);
+  }
+
+  // =================================
+  // LCD BACKLIGHT BLINK
+  // =================================
+
+  if (alarmState)
+  {
+    if (millis() - previousBlink >= 300)
+    {
+      previousBlink = millis();
+
+      blinkState = !blinkState;
+
+      if (blinkState)
+        lcd.backlight();
+      else
+        lcd.noBacklight();
+    }
+  }
+  else
+  {
+    lcd.backlight();
+    blinkState = false;
+  }
+}
